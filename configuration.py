@@ -20,3 +20,4 @@ INSUBIZ_FAERDIGGOER = False  # Afventer verificeret billedhentning og opslag.
 INSUBIZ_OBJECT_JSON = os.getenv("INSUBIZ_OBJECT_JSON", "")
 INSUBIZ_TYPE_JSON = os.getenv("INSUBIZ_TYPE_JSON", "")
 INSUBIZ_SUBTYPE_JSON = os.getenv("INSUBIZ_SUBTYPE_JSON", "")
+INSUBIZ_OPRET_KLADDE = True
