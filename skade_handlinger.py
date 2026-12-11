@@ -24,7 +24,6 @@ from q_insubiz.functionality.opret_skade import (
 from sharepoint_billeder import SharePointBilleder
 from configuration import (
     INSUBIZ_CLAIM_GROUP_ID,
-    INSUBIZ_CREATE_ENABLED, INSUBIZ_FINALIZE_ENABLED, SHAREPOINT_DELETE_ENABLED,
 )
 
 logger = logging.getLogger(__name__)
@@ -181,8 +180,6 @@ async def indberet_skade(item):
     elif insubiz["forventede_billeder"] != urls:
         raise RuntimeError("Forms-billedlisten er ændret siden første behandling")
 
-    if not insubiz.get("kladde_id") and not INSUBIZ_CREATE_ENABLED:
-        raise RuntimeError("INSUBIZ_CREATE_ENABLED=false; oprettelse er ikke aktiveret")
     api = create_api_client()
     sharepoint = None
     try:
@@ -276,8 +273,6 @@ async def indberet_skade(item):
         _gem(item)
 
         if not insubiz.get("skadenummer"):
-            if not INSUBIZ_FINALIZE_ENABLED:
-                raise RuntimeError("INSUBIZ_FINALIZE_ENABLED=false; færdiggørelse ikke aktiveret")
             if insubiz.get("finalize_forsogt"):
                 raise RuntimeError("Færdiggørelse uafklaret; undersøg Insubiz før genkørsel")
             insubiz["finalize_forsogt"] = True
@@ -286,8 +281,6 @@ async def indberet_skade(item):
             insubiz["skadenummer"] = response["incidentNumberInternal"]
             _gem(item)
 
-        if urls and not SHAREPOINT_DELETE_ENABLED:
-            raise RuntimeError("SHAREPOINT_DELETE_ENABLED=false; originalbilleder bevares")
         for url in urls:
             entry = billeder[url]
             if entry.get("slettet"):
