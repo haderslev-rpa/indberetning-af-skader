@@ -13,13 +13,17 @@ from datetime import date
 
 from q_haderslev_vbo.automation_server.ats_update_item_data import update_item_data
 from q_insubiz.api_client import create_api_client
+from q_insubiz.functionality.koeretoejer import (
+    KOERETOEJER_LISTE,
+    hent_koeretoej_via_id,
+)
 from q_insubiz.functionality.opret_skade import (
     opret_skadekladde, opdater_skadekladde, opdater_skadepart,
     find_skadeparter, upload_skadebillede, faerdiggoer_skade,
 )
 from sharepoint_billeder import SharePointBilleder
 from configuration import (
-    INSUBIZ_VEHICLES_JSON, INSUBIZ_TYPES_JSON, INSUBIZ_CLAIM_GROUP_ID,
+    INSUBIZ_CLAIM_GROUP_ID,
     INSUBIZ_CREATE_ENABLED, INSUBIZ_FINALIZE_ENABLED, SHAREPOINT_DELETE_ENABLED,
 )
 
@@ -55,23 +59,97 @@ def _links(value):
     return urls
 
 
-def _opslag(box):
-    nummerplade = re.sub(r"\s+", "", str(box.get("registreringsnummer") or "")).upper()
-    haendelse = str(box.get("haendelsestype") or "").strip()
-    biler = json.loads(INSUBIZ_VEHICLES_JSON)
-    typer = json.loads(INSUBIZ_TYPES_JSON)
-    bil = biler.get(nummerplade)
-    typeopslag = typer.get(haendelse)
-    if not bil or not typeopslag:
-        raise RuntimeError(
-            f"Insubiz-opslag mangler for nummerplade {nummerplade!r} eller hændelse {haendelse!r}. "
-            "Ingen ny kladde oprettes."
+async def _opslag(api_client, box):
+    """Find entydigt køretøj via nummerplade og hent fuldt Insubiz-objekt."""
+    nummerplade = re.sub(
+        r"[^A-Z0-9]", "", str(box.get("registreringsnummer") or "").upper()
+    )
+    if not nummerplade:
+        raise RuntimeError("Registreringsnummer mangler i Forms-besvarelsen")
+
+    logger.info("Søger efter køretøj i Insubiz: %s", nummerplade)
+    koeretoejer = await KOERETOEJER_LISTE(
+        api_client=api_client,
+        customer_id=0,
+        show_tree_data=False,
+        active_only=False,
+        columns=["Registration", "ChassisNumber", "Id"],
+    )
+
+    matches = []
+    for koeretoej in koeretoejer:
+        registrering = re.sub(
+            r"[^A-Z0-9]",
+            "",
+            str(
+                koeretoej.get("Reg.nr.")
+                or koeretoej.get("Registration")
+                or koeretoej.get("registration")
+                or ""
+            ).upper(),
         )
-    if re.sub(r"\s+", "", str(bil.get("registration") or "")).upper() != nummerplade:
-        raise RuntimeError("Køretøjsopslaget matcher ikke Forms-nummerpladen")
-    if not isinstance(typeopslag.get("type"), dict) or not isinstance(typeopslag.get("subType"), dict):
-        raise RuntimeError("Insubiz-typeopslaget mangler type eller subType")
-    return bil, typeopslag["type"], typeopslag["subType"]
+        if registrering == nummerplade:
+            matches.append(koeretoej)
+
+    if not matches:
+        raise RuntimeError(
+            f"Intet køretøj fundet i Insubiz med nummerplade {nummerplade}"
+        )
+    if len(matches) > 1:
+        raise RuntimeError(
+            f"Flere køretøjer fundet i Insubiz med nummerplade {nummerplade}"
+        )
+
+    koeretoej_id = matches[0].get("Id") or matches[0].get("id")
+    if not koeretoej_id:
+        raise RuntimeError(f"Køretøjet {nummerplade} mangler Insubiz-ID")
+
+    bil = await hent_koeretoej_via_id(
+        api_client=api_client,
+        koeretoej_id=koeretoej_id,
+    )
+    registrering = re.sub(
+        r"[^A-Z0-9]", "", str(bil.get("registration") or "").upper()
+    )
+    if registrering != nummerplade:
+        raise RuntimeError(
+            "Registreringsnummeret på det hentede køretøj matcher ikke Forms"
+        )
+    logger.info("Køretøj fundet: ID=%s, nummerplade=%s", bil["id"], registrering)
+
+    haendelse = str(box.get("haendelsestype") or "").strip()
+    type_data, undertype = await hent_skadetype(api_client, haendelse)
+    return bil, type_data, undertype
+
+
+async def hent_skadetype(api_client, haendelsestype: str):
+    """Find entydig Insubiz-undertype ud fra Forms-teksten."""
+    navn = haendelsestype.strip().casefold()
+    if not navn:
+        raise RuntimeError("Hændelsestype mangler i Forms-besvarelsen")
+    skadetyper = await api_client.get(
+        endpoint="/Classification/GetIncidentTypes",
+        params={"claimGroupId": INSUBIZ_CLAIM_GROUP_ID},
+    )
+    if not isinstance(skadetyper, list):
+        raise RuntimeError("Insubiz returnerede et uventet format for skadetyper")
+    matches = []
+    for skadetype in skadetyper:
+        if not isinstance(skadetype, dict):
+            raise RuntimeError("Ugyldig skadetype i Insubiz-svaret")
+        for undertype in skadetype.get("subTypes", []):
+            if str(undertype.get("name") or "").strip().casefold() == navn:
+                matches.append((skadetype, undertype))
+    if len(matches) != 1:
+        raise RuntimeError(
+            f"Forventede præcis én Insubiz-undertype for {haendelsestype!r}; "
+            f"fandt {len(matches)}"
+        )
+    type_data, undertype = matches[0]
+    logger.info("Skadetype: %s (%s), undertype: %s (%s)",
+                type_data["name"], type_data["id"],
+                undertype["name"], undertype["id"])
+    return type_data, undertype
 
 
 async def _bilag(api, kladde_id):
@@ -97,7 +175,6 @@ async def indberet_skade(item):
     box = item.data.setdefault("box", {})
     insubiz = box.setdefault("insubiz", {})
     urls = _links(box.get("billeder_af_skaden"))
-    bil, type_data, undertype = _opslag(box)
     if "forventede_billeder" not in insubiz:
         insubiz["forventede_billeder"] = urls
         _gem(item)
@@ -109,6 +186,7 @@ async def indberet_skade(item):
     api = create_api_client()
     sharepoint = None
     try:
+        bil, type_data, undertype = await _opslag(api_client=api, box=box)
         if not insubiz.get("kladde_id"):
             skadedato = str(box.get("skadesdato") or "")[:10]
             date.fromisoformat(skadedato)
