@@ -16,7 +16,6 @@ FORMS_SYNC_POLL_SECONDS = 3.0
 REFERENCE_PREFIX = "indberetning-af-skade"
 
 # Produktionsspærre: intet API-kald der ændrer Insubiz uden bevidst aktivering.
-INSUBIZ_OPRET_KLADDE = os.getenv("INSUBIZ_OPRET_KLADDE", "false").lower() == "true"
 INSUBIZ_FAERDIGGOER = False  # Afventer verificeret billedhentning og opslag.
 INSUBIZ_OBJECT_JSON = os.getenv("INSUBIZ_OBJECT_JSON", "")
 INSUBIZ_TYPE_JSON = os.getenv("INSUBIZ_TYPE_JSON", "")
