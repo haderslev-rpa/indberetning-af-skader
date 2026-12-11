@@ -1,78 +1,23 @@
-def behandel_page(item, session, page):
+"""Worker for skadeindberetninger.
 
-    from q_haderslev_vbo.automation_server.ats_update_item_data import update_item_data
-    from q_haderslev_vbo.automation_server.ats_find_state import find_state
-    import logging
-    logger = logging.getLogger(__name__)
+main.py ejer Playwright-sessionen. Insubiz-handlinger ligger i skade_handlinger.py.
+"""
+import logging
 
+from q_haderslev_vbo.automation_server.ats_find_state import find_state
+from q_haderslev_vbo.automation_server.ats_update_item_data import update_item_data
+from skade_handlinger import opret_og_udfyld_kladde
+
+logger = logging.getLogger(__name__)
+
+
+async def behandel_page(item, session, page):
     data = item.data
 
-    """
-    PLAYWRIGHT – NY STANDARD (VIGTIGT):
-
-    - BrowserSession (objekt – browser-livscyklus) oprettes i main.py
-    - session gives IND i behandel_page som parameter
-    - behandel_page må:
-        ✅ bruge page.goto() (funktion – navigér)
-        ✅ tage screenshots via await session.recorder.screenshot(page=page,"cura_efter_login",always=True)
-        ✅ tage optage video via await session.recorder.start_recording(page=page, 10)
-    - behandel_page må IKKE:
-        ❌ oprette BrowserSession
-        ❌ lukke session eller browser 
-        ❌ bruge session.new_page() (funktion – ny fane) (kan godt være undtagelser)
-        ❌ have try/except/finally for Playwright
-        ❌Exception-håndtering, screenshots ved fejl og session.close() åndteres ALTID i main.py.
-    
-    SHAREPOINT LIST INTEGRATION
-    from q_haderslev_vbo.automation_server.ats_sharepoint import (
-    hent_sharepoint_list_item_til_box,
-    gem_sharepoint_list_item_til_box
-    )
-
-    # HENT
-    hent_sharepoint_list_item_til_box(
-        site_name="Automatisering",
-        list_name="Test - Rune",
-        list_item_id=item.data["box"]["sharepoint"]["id"],
-        item=item
-    )
-
-    # GEM (UPDATE)
-    gem_sharepoint_list_item_til_box(
-        site_name="Automatisering",
-        list_name="Test - Rune",
-        sharepoint_data={
-            "id": item.data["box"]["sharepoint"]["id"],
-            "Robot kommentar": "Sag afsluttet"
-        },
-        item=item
-)
-    behandel_page(item, session, page):
-    
-    Eksempel på hvordan sharepoint kan bruges
-  1. Læs data = item.data
-  2. Sørg for at box findes
-  3. (Evt.) hent SharePoint ind i box.sharepoint
-  4. Brug box + box.sharepoint til logik
-  5. Når noget ændres:
-       - opdatér box (lokalt)
-       - gem i SharePoint (via gem_..._til_box)
-  6. Opdatér states/status
-  7. Lad ATS gemme item.data
-    """
-
-    # ==========================================================
-    # 🧠 STATES
-    # ==========================================================
     class States:
-        SEND_BREV = "1.0 Brev sendt"
-        JOURNALISER_BREV = "1.5 Brev journaliseret"
-        AFSLUT_SAG = "2.0 Sag afsluttet"
+        OPRET_KLADDE = "1.0 Insubiz kladde udfyldt"
+        # Billeder og færdiggørelse aktiveres først efter særskilt verifikation.
 
-
-    # ==========================================================
-    # 🔁 HELPERS
-    # ==========================================================
     def har_state(state):
         return find_state(data, search_text=state)
 
@@ -83,55 +28,23 @@ def behandel_page(item, session, page):
         update_item_data(data, item=item, state=state)
 
     def log_step(step, text):
-        logger.info(f"[{step}] {text}")
-
-
-    # ==========================================================
-    step = "SEND_BREV"
-    # ==========================================================
-    state = getattr(States, step)
-
-    if mangler_state(state):
-
-        log_step(step, "Start")
-
-        data["box"]["brev_sendt_id"] = 123
-        log_step(step, f'ID sat: {data["box"]["brev_sendt_id"]}')
-
-        update_item_data(data, item=item)
-
-        set_state(state)
-
+        logger.info("[%s] %s", step, text)
 
     # ==========================================================
-    step = "JOURNALISER_BREV"
+    step = "OPRET_KLADDE"
     # ==========================================================
     state = getattr(States, step)
 
     if mangler_state(state):
-
         log_step(step, "Start")
+        gennemfoert = await opret_og_udfyld_kladde(item)
+        if gennemfoert:
+            set_state(state)
+            log_step(step, "Kladde og understøttede felter gemt")
 
-        data["box"]["journal_id"] = 456
-        log_step(step, f'ID sat: {data["box"]["journal_id"]}')
-
-        update_item_data(data, item=item)
-
-        set_state(state)
-
-
-    # ==========================================================
-    step = "AFSLUT_SAG"
-    # ==========================================================
-    state = getattr(States, step)
-
-    if mangler_state(state):
-
-        log_step(step, "Start")
-
-        data["box"]["afslutnings_id"] = 789
-        log_step(step, f'ID sat: {data["box"]["afslutnings_id"]}')
-
-        update_item_data(data, item=item)
-
-        set_state(state)
+    # VIGTIGT: main.py kalder item.complete() når denne funktion returnerer.
+    # Der må derfor ikke returneres normalt, før færdiggørelse er implementeret.
+    raise RuntimeError(
+        "Insubiz-kladden er kun udfyldt. Bilag, dynamiske opslag og "
+        "færdiggørelse mangler. Work item må ikke markeres Completed."
+    )
